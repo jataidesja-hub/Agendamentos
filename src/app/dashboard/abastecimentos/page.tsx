@@ -16,6 +16,7 @@ interface Abastecimento {
   placa: string;
   tipo_frota: string;
   modelo_veiculo: string;
+  nome_motorista?: string;
   tipo_combustivel: string;
   litros: number;
   valor_litro: number;
@@ -110,7 +111,7 @@ export default function AbastecimentosPage() {
     }
   };
 
-  const saveToSupabase = async (items: Abastecimento[]) => {
+  const saveToSupabase = async (items: any[]) => {
     const confirm = window.confirm(`Deseja sincronizar ${items.length} registros?`);
     if (!confirm) return;
     setLoading(true);
@@ -164,16 +165,51 @@ export default function AbastecimentosPage() {
     reader.onload = async (evt: any) => {
       try {
         const wb = XLSX.read(evt.target.result, { type: 'binary' });
-        const rawData: any[] = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
-        
-        // Função auxiliar para buscar valores em colunas com nomes variados
-        const getV = (row: any, names: string[]) => {
+        const sheet = wb.Sheets[wb.SheetNames[0]];
+        const rows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
+        if (rows.length < 2) {
+          toast.error("Planilha vazia ou sem dados.");
+          return;
+        }
+
+        const normalizeHeader = (h: any) =>
+          String(h ?? "")
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .replace(/\s+/g, " ")
+            .toUpperCase()
+            .trim();
+
+        const headers = (rows[0] || []).map(normalizeHeader);
+        const colIndex = (names: string[], fallbackIdx: number) => {
           for (const name of names) {
-            const found = Object.keys(row).find(k => k.toUpperCase().trim() === name.toUpperCase().trim());
-            if (found) return row[found];
+            const target = normalizeHeader(name);
+            const idx = headers.findIndex((h) => h === target);
+            if (idx !== -1) return idx;
           }
-          return "";
+          return fallbackIdx;
         };
+
+        // Ordem padrão (A-R):
+        // A:DATA TRANSACAO | B:PLACA | C:TIPO FROTA | D:MODELO VEICULO | E:ANO | F:MATRICULA
+        // G:NOME MOTORISTA | H:TIPO COMBUSTIVEL | I:LITROS | J:VL/LITRO | K:HODOMETRO OU HORIMETRO
+        // L:KM RODADOS OU HORAS TRABALHADAS | M:KM/LITRO OU LITROS/HORA | N:VALOR EMISSAO
+        // O:NOME ESTABELECIMENTO | P:CIDADE | Q:UF | R:INFORMACAO ADICIONAL
+        const idxData = colIndex(["DATA TRANSACAO", "DATA"], 0);
+        const idxPlaca = colIndex(["PLACA"], 1);
+        const idxTipoFrota = colIndex(["TIPO FROTA", "TIPO DE FROTA"], 2);
+        const idxModelo = colIndex(["MODELO VEICULO", "MODELO"], 3);
+        const idxMotorista = colIndex(["NOME MOTORISTA", "MOTORISTA"], 6);
+        const idxCombustivel = colIndex(["TIPO COMBUSTIVEL", "COMBUSTIVEL"], 7);
+        const idxLitros = colIndex(["LITROS", "LITRO", "QTD"], 8);
+        const idxValorLitro = colIndex(["VL/LITRO", "VALOR LITRO"], 9);
+        const idxHodometro = colIndex(["HODOMETRO OU HORIMETRO", "HODOMETRO"], 10);
+        const idxKmRodados = colIndex(["KM RODADOS OU HORAS TRABALHADAS", "KM RODADOS"], 11);
+        const idxKmLitro = colIndex(["KM/LITRO OU LITROS/HORA", "KM/LITRO"], 12);
+        const idxValorEmissao = colIndex(["VALOR EMISSAO", "VALOR TOTAL"], 13);
+        const idxEstabelecimento = colIndex(["NOME ESTABELECIMENTO", "ESTABELECIMENTO", "NOME DO POSTO"], 14);
+        const idxCidade = colIndex(["CIDADE", "MUNICIPIO"], 15);
+        const idxUf = colIndex(["UF", "ESTADO"], 16);
 
         const parseMoney = (val: any) => {
           if (val === undefined || val === null || val === "") return 0;
@@ -181,38 +217,34 @@ export default function AbastecimentosPage() {
           
           let str = String(val).replace('R$', '').trim();
           
-          // Se tiver vírgula e ponto, o ponto é milhar e a vírgula é decimal (ex: 1.234,56)
           if (str.includes(',') && str.includes('.')) {
             str = str.replace(/\./g, '').replace(',', '.');
-          } 
-          // Se tiver apenas vírgula, é decimal (ex: 7,79)
-          else if (str.includes(',')) {
+          } else if (str.includes(',')) {
             str = str.replace(',', '.');
           }
-          // Se tiver apenas ponto, e ele estiver antes de 2 ou 3 dígitos finais, pode ser decimal
-          // Mas no XLSX, se for número, já vem como ponto decimal.
           
           return Number(str) || 0;
         };
 
-        const formatted = rawData.map((row: any) => {
-          const placa = String(getV(row, ["PLACA"]) || "").trim();
+        const formatted = rows.slice(1).map((row: any[]) => {
+          const placa = String(row[idxPlaca] ?? "").trim();
           
           return {
-            placa: placa,
-            data_transacao: parseExcelDate(getV(row, ["DATA TRANSACAO", "DATA"])) || "",
-            tipo_frota: String(getV(row, ["TIPO FROTA", "TIPO DE FROTA"]) || ""),
-            modelo_veiculo: String(getV(row, ["MODELO VEICULO", "MODELO"]) || ""),
-            tipo_combustivel: String(getV(row, ["TIPO COMBUSTIVEL", "COMBUSTIVEL"]) || ""),
-            litros: parseMoney(getV(row, ["LITROS", "QTD"])),
-            valor_litro: parseMoney(getV(row, ["VL/LITRO", "VALOR LITRO"])),
-            hodometro_horimetro: parseMoney(getV(row, ["HODOMETRO OU HORIMETRO"])),
-            km_rodados: parseMoney(getV(row, ["KM RODADOS OU HORAS TRABALHADAS", "KM RODADOS"])),
-            km_litro: parseMoney(getV(row, ["KM/LITRO OU LITROS/HORA", "KM/LITRO"])),
-            valor_emissao: parseMoney(getV(row, ["VALOR EMISSAO", "VALOR TOTAL"])),
-            estabelecimento: String(getV(row, ["NOME ESTABELECIMENTO", "ESTABELECIMENTO", "NOME DO POSTO"]) || ""),
-            cidade: String(getV(row, ["CIDADE", "MUNICIPIO", "M"]) || ""),
-            uf: String(getV(row, ["UF", "ESTADO", "N"]) || ""),
+            placa,
+            data_transacao: parseExcelDate(row[idxData]) || "",
+            tipo_frota: String(row[idxTipoFrota] ?? "").trim(),
+            modelo_veiculo: String(row[idxModelo] ?? "").trim(),
+            nome_motorista: String(row[idxMotorista] ?? "").trim(),
+            tipo_combustivel: String(row[idxCombustivel] ?? "").trim(),
+            litros: parseMoney(row[idxLitros]),
+            valor_litro: parseMoney(row[idxValorLitro]),
+            hodometro_horimetro: parseMoney(row[idxHodometro]),
+            km_rodados: parseMoney(row[idxKmRodados]),
+            km_litro: parseMoney(row[idxKmLitro]),
+            valor_emissao: parseMoney(row[idxValorEmissao]),
+            estabelecimento: String(row[idxEstabelecimento] ?? "").trim(),
+            cidade: String(row[idxCidade] ?? "").trim(),
+            uf: String(row[idxUf] ?? "").trim(),
           };
         }).filter(item => item.placa !== "");
 
@@ -238,7 +270,8 @@ export default function AbastecimentosPage() {
       const search = searchTerm.toLowerCase();
       const proj = (placaToProject.get(placaNormalizada) || "").toLowerCase();
       return item.placa.toLowerCase().includes(search) ||
-             item.modelo_veiculo.toLowerCase().includes(search) ||
+             (item.modelo_veiculo || "").toLowerCase().includes(search) ||
+             (item.nome_motorista || "").toLowerCase().includes(search) ||
              (item.nome_estabelecimento || (item as any).estabelecimento || "").toLowerCase().includes(search) ||
              proj.includes(search);
     });
@@ -299,7 +332,7 @@ export default function AbastecimentosPage() {
             <div className="p-6 border-b border-gray-50 flex flex-wrap gap-4 justify-between items-center bg-gray-50/50">
                <div className="relative w-80">
                   <MagnifyingGlassIcon className="w-5 h-5 absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" />
-                  <input type="text" placeholder="Filtrar placa, projeto ou posto..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full pl-12 pr-4 py-3 bg-white border-0 rounded-2xl text-sm shadow-sm" />
+                  <input type="text" placeholder="Filtrar placa, motorista, projeto ou posto..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full pl-12 pr-4 py-3 bg-white border-0 rounded-2xl text-sm shadow-sm" />
                </div>
                <button
                   onClick={() => setApenasAtivos(prev => !prev)}
@@ -317,6 +350,7 @@ export default function AbastecimentosPage() {
                     <th className="px-6 py-4">Data</th>
                     <th className="px-6 py-4 text-center">Placa</th>
                     <th className="px-6 py-4">Modelo</th>
+                    <th className="px-6 py-4">Motorista</th>
                     <th className="px-6 py-4 text-right">Litros</th>
                     <th className="px-6 py-4 text-right">KM/L</th>
                     <th className="px-6 py-4 text-right">Valor Total</th>
@@ -337,6 +371,7 @@ export default function AbastecimentosPage() {
                         </div>
                       </td>
                       <td className={`px-6 py-4 font-black uppercase text-[10px] ${isDesmob ? 'text-gray-400' : 'text-gray-800'}`}>{item.modelo_veiculo}</td>
+                      <td className={`px-6 py-4 font-bold uppercase text-[10px] ${isDesmob ? 'text-gray-400' : 'text-gray-700'}`}>{item.nome_motorista || '---'}</td>
                       <td className="px-6 py-4 text-right font-bold tabular-nums">{item.litros.toLocaleString('pt-BR')} L</td>
                       <td className={`px-6 py-4 text-right font-black tabular-nums ${isDesmob ? 'text-gray-400' : 'text-blue-600'}`}>{item.km_litro?.toLocaleString('pt-BR', { minimumFractionDigits: 1 })}</td>
                       <td className={`px-6 py-4 text-right font-black tabular-nums ${isDesmob ? 'text-gray-500' : 'text-[#0b7336]'}`}>{Number(item.valor_emissao).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</td>

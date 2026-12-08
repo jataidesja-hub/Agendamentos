@@ -15,6 +15,7 @@ ALTER TABLE abastecimentos ADD COLUMN IF NOT EXISTS km_rodados DECIMAL(10,2);
 ALTER TABLE abastecimentos ADD COLUMN IF NOT EXISTS km_litro DECIMAL(10,4);
 ALTER TABLE abastecimentos ADD COLUMN IF NOT EXISTS valor_emissao DECIMAL(10,4);
 ALTER TABLE abastecimentos ADD COLUMN IF NOT EXISTS cidade TEXT;
+ALTER TABLE abastecimentos ADD COLUMN IF NOT EXISTS nome_motorista TEXT;
 
 -- Ajustar tipo de data se necessário (usualmente datetime no relatório)
 -- ALTER TABLE abastecimentos ALTER COLUMN data_transacao TYPE TIMESTAMPTZ; 

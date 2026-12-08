@@ -170,6 +170,7 @@ const RelatorioGestores = () => {
             fuel: String(a.tipo_combustivel).toUpperCase(),
             price,
             estabelecimento: post,
+            motorista: String(a.nome_motorista || "").trim(),
             date: a.data_transacao,
             bestPrice: best?.price ?? 0,
             bestPost: best?.post ?? "N/A",
@@ -220,7 +221,7 @@ const RelatorioGestores = () => {
                 if (f.isExpensive) {
                     if (!groupsByPlate[v.placa]) groupsByPlate[v.placa] = [];
                     groupsByPlate[v.placa].push(
-                        `📍 Abastecimento em: ${new Date(f.date).toLocaleDateString('pt-BR')} em ${f.city}\n` +
+                        `📍 Abastecimento em: ${new Date(f.date).toLocaleDateString('pt-BR')} em ${f.city}${f.motorista ? ` (Motorista: ${f.motorista})` : ''}\n` +
                         `   • Posto Atual: ${f.estabelecimento} (Pago: ${formatBRL(f.price)}/L - ${f.fuel})\n` +
                         `   • DICA: No posto "${f.bestPost}" o preço estava ${formatBRL(f.bestPrice)}/L\n`
                     );
@@ -349,9 +350,10 @@ const RelatorioGestores = () => {
                                    <span className="text-[10px] font-black text-gray-500 uppercase">{f.city} • {f.estabelecimento}</span>
                                    <span className="text-[10px] font-medium text-gray-400">{new Date(f.date).toLocaleDateString('pt-BR')}</span>
                                 </div>
-                                <div className="flex items-center gap-3">
+                                <div className="flex items-center gap-3 flex-wrap">
                                    <span className="text-xs font-bold text-gray-700">{f.fuel}</span>
                                    <span className="text-sm font-black text-gray-900">{formatBRL(f.price)} / L</span>
+                                   {f.motorista && <span className="text-[10px] font-bold text-gray-500 uppercase">• {f.motorista}</span>}
                                 </div>
                              </div>
                              

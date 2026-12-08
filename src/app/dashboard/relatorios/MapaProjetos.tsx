@@ -783,6 +783,7 @@ Fluxo de Aprovação: ADM → Gerente → Financeiro → Supervisor ADM → Rodr
                               <thead>
                                 <tr className="text-gray-400 uppercase font-black tracking-widest border-b border-gray-100">
                                   <th className="py-3">Data</th>
+                                  <th className="py-3">Motorista</th>
                                   <th className="py-3">Posto / Cidade</th>
                                   <th className="py-3">Tipo</th>
                                   <th className="py-3 text-right">Valor/L</th>
@@ -805,7 +806,7 @@ Fluxo de Aprovação: ADM → Gerente → Financeiro → Supervisor ADM → Rodr
                                     <React.Fragment key={stName}>
                                       {/* Cabeçalho do Posto */}
                                       <tr className="bg-gray-50/50">
-                                        <td colSpan={6} className="px-4 py-2">
+                                        <td colSpan={7} className="px-4 py-2">
                                           <div className="flex items-center gap-2">
                                             <div className="w-1.5 h-4 bg-blue-600 rounded-full" />
                                             <span className="text-[10px] font-black text-gray-900 tracking-widest uppercase">{stName}</span>
@@ -832,6 +833,7 @@ Fluxo de Aprovação: ADM → Gerente → Financeiro → Supervisor ADM → Rodr
                                         return (
                                           <tr key={subIndex} className="group hover:bg-gray-50 transition-colors">
                                             <td className="py-2.5 pl-8 font-bold text-gray-400 text-[11px]">{new Date(item.data_transacao + "T12:00:00").toLocaleDateString('pt-BR')}</td>
+                                            <td className="py-2.5 font-bold text-gray-700 uppercase text-[10px]">{item.nome_motorista || '---'}</td>
                                             <td className="py-2.5 font-black text-gray-500 uppercase text-[10px]">
                                               <div className="leading-tight">{item.cidade || '---'}</div>
                                             </td>
@@ -858,7 +860,7 @@ Fluxo de Aprovação: ADM → Gerente → Financeiro → Supervisor ADM → Rodr
                                         );
                                       })}
                                       {/* Espaçador entre postos */}
-                                      <tr className="h-4"><td colSpan={6}></td></tr>
+                                      <tr className="h-4"><td colSpan={7}></td></tr>
                                     </React.Fragment>
                                   ));
                                 })()}
