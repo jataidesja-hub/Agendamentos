@@ -2,7 +2,7 @@
 import { useEffect, useState, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { PlusIcon, ClipboardDocumentCheckIcon, EyeIcon, TrashIcon, ArrowDownTrayIcon, PencilIcon, ChevronDownIcon, ChevronUpIcon, DocumentArrowUpIcon, TruckIcon } from "@heroicons/react/24/outline";
+import { PlusIcon, ClipboardDocumentCheckIcon, EyeIcon, TrashIcon, ArrowDownTrayIcon, PencilIcon, ChevronDownIcon, ChevronUpIcon, DocumentArrowUpIcon, TruckIcon, FolderIcon } from "@heroicons/react/24/outline";
 import toast from "react-hot-toast";
 import { gerarChecklistPdf } from "@/lib/checklistPdf";
 import * as XLSX from "xlsx";
@@ -26,12 +26,20 @@ interface VeiculoPermitido {
   created_at?: string;
 }
 
+interface ProjetoResumo {
+  nome: string;
+  veiculoIds: string[];
+  checklistIds: string[];
+  totalVeiculos: number;
+  totalChecklists: number;
+}
+
 const normalizeProjeto = (s?: string | null) =>
   (s || "").trim().toUpperCase().replace(/\s+/g, " ");
 
 export default function ChecklistPage() {
   const router = useRouter();
-  const [activeTab, setActiveTab] = useState<"checklists" | "veiculos">("checklists");
+  const [activeTab, setActiveTab] = useState<"checklists" | "veiculos" | "projetos">("checklists");
   const [lista, setLista] = useState<Checklist[]>([]);
   const [loading, setLoading] = useState(true);
   const [veiculosPermitidos, setVeiculosPermitidos] = useState<VeiculoPermitido[]>([]);
@@ -49,6 +57,10 @@ export default function ChecklistPage() {
   const [editPlaca, setEditPlaca] = useState("");
   const [editProjeto, setEditProjeto] = useState("");
   const [salvandoEdicao, setSalvandoEdicao] = useState(false);
+  const [editandoProjeto, setEditandoProjeto] = useState<ProjetoResumo | null>(null);
+  const [editNomeProjeto, setEditNomeProjeto] = useState("");
+  const [salvandoProjeto, setSalvandoProjeto] = useState(false);
+  const [excluindoProjetoNome, setExcluindoProjetoNome] = useState<string | null>(null);
 
   const handleImportarPermitidos = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -178,6 +190,84 @@ export default function ChecklistPage() {
       await Promise.all([loadVeiculos(), load()]);
     } finally {
       setSalvandoEdicao(false);
+    }
+  };
+
+  const abrirEdicaoProjeto = (proj: ProjetoResumo) => {
+    setEditandoProjeto(proj);
+    setEditNomeProjeto(proj.nome);
+  };
+
+  const handleSalvarEdicaoProjeto = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!editandoProjeto || salvandoProjeto || !isMaster) return;
+
+    const novoNome = normalizeProjeto(editNomeProjeto);
+    if (!novoNome) {
+      toast.error("Informe o nome do projeto");
+      return;
+    }
+
+    if (novoNome === editandoProjeto.nome) {
+      setEditandoProjeto(null);
+      return;
+    }
+
+    setSalvandoProjeto(true);
+    try {
+      let errMsg: string | null = null;
+
+      if (editandoProjeto.veiculoIds.length > 0) {
+        const { error } = await supabase
+          .from("veiculos_checklist_permitidos")
+          .update({ projeto: novoNome })
+          .in("id", editandoProjeto.veiculoIds);
+        if (error) errMsg = error.message;
+      }
+
+      if (editandoProjeto.checklistIds.length > 0) {
+        const { error } = await supabase
+          .from("informe_checklist")
+          .update({ projeto: novoNome })
+          .in("id", editandoProjeto.checklistIds);
+        if (error && !errMsg) errMsg = error.message;
+      }
+
+      if (errMsg) {
+        toast.error("Erro ao atualizar projeto: " + errMsg);
+        return;
+      }
+
+      toast.success("Projeto atualizado!");
+      setEditandoProjeto(null);
+      await Promise.all([loadVeiculos(), load()]);
+    } finally {
+      setSalvandoProjeto(false);
+    }
+  };
+
+  const handleExcluirProjeto = async (proj: ProjetoResumo) => {
+    if (!isMaster || proj.veiculoIds.length === 0 || excluindoProjetoNome) return;
+    if (!confirm(`Remover o projeto "${proj.nome}" do checklist? Isso removerá ${proj.totalVeiculos} veículo(s) cadastrado(s) e manterá os ${proj.totalChecklists} checklist(s) já registrados.`)) {
+      return;
+    }
+
+    setExcluindoProjetoNome(proj.nome);
+    try {
+      const { error } = await supabase
+        .from("veiculos_checklist_permitidos")
+        .delete()
+        .in("id", proj.veiculoIds);
+
+      if (error) {
+        toast.error("Erro ao excluir projeto: " + error.message);
+        return;
+      }
+
+      toast.success(`Projeto "${proj.nome}" removido do checklist!`);
+      await loadVeiculos();
+    } finally {
+      setExcluindoProjetoNome(null);
     }
   };
 
@@ -350,6 +440,40 @@ export default function ChecklistPage() {
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [veiculosPermitidos, projetosPermitidos]);
 
+  const projetosResumo = useMemo<ProjetoResumo[]>(() => {
+    const map: Record<string, { veiculoIds: string[]; checklistIds: string[] }> = {};
+
+    veiculosPermitidos.forEach(v => {
+      const nome = normalizeProjeto(v.projeto);
+      if (!nome) return;
+      if (!map[nome]) map[nome] = { veiculoIds: [], checklistIds: [] };
+      map[nome].veiculoIds.push(v.id);
+    });
+
+    lista.forEach(c => {
+      const nome = normalizeProjeto(c.projeto);
+      if (!nome) return;
+      if (!map[nome]) map[nome] = { veiculoIds: [], checklistIds: [] };
+      map[nome].checklistIds.push(c.id);
+    });
+
+    return Object.entries(map)
+      .map(([nome, info]) => ({
+        nome,
+        veiculoIds: info.veiculoIds,
+        checklistIds: info.checklistIds,
+        totalVeiculos: info.veiculoIds.length,
+        totalChecklists: info.checklistIds.length,
+      }))
+      .sort((a, b) => a.nome.localeCompare(b.nome));
+  }, [veiculosPermitidos, lista]);
+
+  const projetosFiltrados = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return projetosResumo;
+    return projetosResumo.filter(p => p.nome.toLowerCase().includes(q));
+  }, [projetosResumo, search]);
+
   const toggleVeiculo = (projeto: string, placa: string) => {
     const key = `${projeto}_${placa}`;
     setExpandedVeiculos(prev => {
@@ -444,12 +568,34 @@ export default function ChecklistPage() {
             {meusVeiculos.length}
           </span>
         </button>
+        {isMaster && (
+          <button
+            onClick={() => setActiveTab("projetos")}
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold transition-all ${
+              activeTab === "projetos"
+                ? "bg-[#0b7336] text-white shadow-sm"
+                : "text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700/50"
+            }`}
+          >
+            <FolderIcon className="w-4 h-4" />
+            Projetos
+            <span className={`text-xs px-2 py-0.5 rounded-lg ${activeTab === "projetos" ? "bg-white/20 text-white" : "bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-300"}`}>
+              {projetosResumo.length}
+            </span>
+          </button>
+        )}
       </div>
 
       {/* Search */}
       <input
         type="text"
-        placeholder={activeTab === "checklists" ? "Buscar por placa, condutor ou projeto..." : "Buscar veículo por placa ou projeto..."}
+        placeholder={
+          activeTab === "checklists"
+            ? "Buscar por placa, condutor ou projeto..."
+            : activeTab === "veiculos"
+              ? "Buscar veículo por placa ou projeto..."
+              : "Buscar projeto..."
+        }
         value={search}
         onChange={e => setSearch(e.target.value)}
         className="w-full px-4 py-3 bg-white/70 dark:bg-gray-800/70 backdrop-blur border border-gray-200 dark:border-gray-700 rounded-2xl text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#0b7336]"
@@ -552,76 +698,142 @@ export default function ChecklistPage() {
             ))}
           </div>
         )
-      ) : loadingVeiculos || !perfilLoaded ? (
-        <div className="flex justify-center py-16">
-          <div className="w-8 h-8 border-2 border-[#0b7336] border-t-transparent rounded-full animate-spin" />
-        </div>
-      ) : veiculosFiltrados.length === 0 ? (
-        <div className="flex flex-col items-center justify-center py-20 gap-4">
-          <TruckIcon className="w-16 h-16 text-gray-300 dark:text-gray-600" />
-          <p className="text-gray-400 dark:text-gray-500 font-medium">Nenhum veículo cadastrado encontrado</p>
-          <button
-            onClick={() => setShowAddPermitido(true)}
-            className="px-5 py-2 bg-[#0b7336] text-white font-bold rounded-xl text-sm"
-          >
-            Vincular veículo/projeto
-          </button>
-        </div>
-      ) : (
-        <div className="space-y-8">
-          {Object.entries(groupedVeiculos).sort(([a], [b]) => a.localeCompare(b)).map(([projeto, veiculos]) => (
-            <div key={projeto} className="space-y-4">
-              <h2 className="text-xl font-black text-gray-800 dark:text-gray-200 uppercase tracking-widest border-b border-gray-200 dark:border-gray-800 pb-2 flex items-center gap-2">
-                {projeto}
-                <span className="text-sm px-2 py-0.5 bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400 rounded-lg">
-                  {veiculos.length} veículo{veiculos.length !== 1 ? "s" : ""}
-                </span>
-              </h2>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                {veiculos.map(veiculo => {
-                  const placaNorm = (veiculo.placa || "").trim().toUpperCase();
-                  const totalChecklists = checklistsPorPlaca[placaNorm] || 0;
-                  const ativo = (veiculo.status || "").toUpperCase() === "ATIVO";
+      ) : activeTab === "veiculos" ? (
+        loadingVeiculos || !perfilLoaded ? (
+          <div className="flex justify-center py-16">
+            <div className="w-8 h-8 border-2 border-[#0b7336] border-t-transparent rounded-full animate-spin" />
+          </div>
+        ) : veiculosFiltrados.length === 0 ? (
+          <div className="flex flex-col items-center justify-center py-20 gap-4">
+            <TruckIcon className="w-16 h-16 text-gray-300 dark:text-gray-600" />
+            <p className="text-gray-400 dark:text-gray-500 font-medium">Nenhum veículo cadastrado encontrado</p>
+            <button
+              onClick={() => setShowAddPermitido(true)}
+              className="px-5 py-2 bg-[#0b7336] text-white font-bold rounded-xl text-sm"
+            >
+              Vincular veículo/projeto
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-8">
+            {Object.entries(groupedVeiculos).sort(([a], [b]) => a.localeCompare(b)).map(([projeto, veiculos]) => (
+              <div key={projeto} className="space-y-4">
+                <h2 className="text-xl font-black text-gray-800 dark:text-gray-200 uppercase tracking-widest border-b border-gray-200 dark:border-gray-800 pb-2 flex items-center gap-2">
+                  {projeto}
+                  <span className="text-sm px-2 py-0.5 bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400 rounded-lg">
+                    {veiculos.length} veículo{veiculos.length !== 1 ? "s" : ""}
+                  </span>
+                </h2>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {veiculos.map(veiculo => {
+                    const placaNorm = (veiculo.placa || "").trim().toUpperCase();
+                    const totalChecklists = checklistsPorPlaca[placaNorm] || 0;
+                    const ativo = (veiculo.status || "").toUpperCase() === "ATIVO";
 
-                  return (
-                    <div
-                      key={veiculo.id}
-                      className="flex items-center justify-between bg-white/70 dark:bg-gray-800/70 backdrop-blur border border-gray-200/50 dark:border-gray-700/50 rounded-2xl p-4 shadow-sm hover:shadow-md transition-all"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-10 h-10 bg-[#0b7336]/10 dark:bg-[#0b7336]/20 rounded-xl flex items-center justify-center shrink-0">
-                          <TruckIcon className="w-5 h-5 text-[#0b7336] dark:text-[#298d4a]" />
-                        </div>
-                        <div className="min-w-0">
-                          <p className="font-black text-gray-900 dark:text-white text-base tracking-wide truncate">
-                            {placaNorm}
-                          </p>
-                          <div className="flex items-center gap-2 mt-0.5">
-                            <span className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${ativo ? "bg-green-100 dark:bg-green-900/30 text-[#0b7336] dark:text-green-400" : "bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-400"}`}>
-                              {veiculo.status || "Ativo"}
-                            </span>
-                            <span className="text-xs text-gray-400">
-                              {totalChecklists} checklist{totalChecklists !== 1 ? "s" : ""}
-                            </span>
+                    return (
+                      <div
+                        key={veiculo.id}
+                        className="flex items-center justify-between bg-white/70 dark:bg-gray-800/70 backdrop-blur border border-gray-200/50 dark:border-gray-700/50 rounded-2xl p-4 shadow-sm hover:shadow-md transition-all"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-10 h-10 bg-[#0b7336]/10 dark:bg-[#0b7336]/20 rounded-xl flex items-center justify-center shrink-0">
+                            <TruckIcon className="w-5 h-5 text-[#0b7336] dark:text-[#298d4a]" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="font-black text-gray-900 dark:text-white text-base tracking-wide truncate">
+                              {placaNorm}
+                            </p>
+                            <div className="flex items-center gap-2 mt-0.5">
+                              <span className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${ativo ? "bg-green-100 dark:bg-green-900/30 text-[#0b7336] dark:text-green-400" : "bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-400"}`}>
+                                {veiculo.status || "Ativo"}
+                              </span>
+                              <span className="text-xs text-gray-400">
+                                {totalChecklists} checklist{totalChecklists !== 1 ? "s" : ""}
+                              </span>
+                            </div>
                           </div>
                         </div>
+                        <button
+                          onClick={() => abrirEdicaoVeiculo(veiculo)}
+                          className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 hover:bg-amber-100 dark:hover:bg-amber-900/50 font-bold text-xs transition-colors shrink-0"
+                          title="Alterar placa ou projeto"
+                        >
+                          <PencilIcon className="w-4 h-4" />
+                          Alterar
+                        </button>
                       </div>
-                      <button
-                        onClick={() => abrirEdicaoVeiculo(veiculo)}
-                        className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 hover:bg-amber-100 dark:hover:bg-amber-900/50 font-bold text-xs transition-colors shrink-0"
-                        title="Alterar placa ou projeto"
-                      >
-                        <PencilIcon className="w-4 h-4" />
-                        Alterar
-                      </button>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
-      )}
+            ))}
+          </div>
+        )
+      ) : isMaster ? (
+        loading || loadingVeiculos ? (
+          <div className="flex justify-center py-16">
+            <div className="w-8 h-8 border-2 border-[#0b7336] border-t-transparent rounded-full animate-spin" />
+          </div>
+        ) : projetosFiltrados.length === 0 ? (
+          <div className="flex flex-col items-center justify-center py-20 gap-4">
+            <FolderIcon className="w-16 h-16 text-gray-300 dark:text-gray-600" />
+            <p className="text-gray-400 dark:text-gray-500 font-medium">Nenhum projeto encontrado</p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {projetosFiltrados.map(proj => (
+              <div
+                key={proj.nome}
+                className="flex items-center justify-between gap-3 bg-white/70 dark:bg-gray-800/70 backdrop-blur border border-gray-200/50 dark:border-gray-700/50 rounded-2xl p-4 shadow-sm hover:shadow-md transition-all"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 bg-[#0b7336]/10 dark:bg-[#0b7336]/20 rounded-xl flex items-center justify-center shrink-0">
+                    <FolderIcon className="w-5 h-5 text-[#0b7336] dark:text-[#298d4a]" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-black text-gray-900 dark:text-white text-base tracking-wide truncate">
+                      {proj.nome}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                      <span className={`text-xs font-bold ${proj.totalVeiculos > 0 ? "text-[#0b7336] dark:text-green-400" : "text-gray-400"}`}>
+                        {proj.totalVeiculos} veículo{proj.totalVeiculos !== 1 ? "s" : ""}
+                      </span>
+                      <span className="text-xs text-gray-300 dark:text-gray-600">•</span>
+                      <span className="text-xs text-gray-400">
+                        {proj.totalChecklists} checklist{proj.totalChecklists !== 1 ? "s" : ""}
+                      </span>
+                      {proj.totalVeiculos === 0 && (
+                        <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-300">
+                          Histórico
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    onClick={() => abrirEdicaoProjeto(proj)}
+                    className="p-2 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors"
+                    title="Editar projeto"
+                  >
+                    <PencilIcon className="w-4 h-4" />
+                  </button>
+                  {proj.totalVeiculos > 0 && (
+                    <button
+                      onClick={() => handleExcluirProjeto(proj)}
+                      disabled={excluindoProjetoNome === proj.nome}
+                      className="p-2 rounded-xl bg-red-50 dark:bg-red-900/30 text-red-500 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors disabled:opacity-50"
+                      title="Remover veículos do projeto do checklist"
+                    >
+                      <TrashIcon className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )
+      ) : null}
 
       <datalist id="projetos-disponiveis">
         {projetosDisponiveis.map(p => (
@@ -696,6 +908,45 @@ export default function ChecklistPage() {
                 className="px-5 py-2.5 rounded-xl font-bold text-white bg-[#0b7336] hover:bg-[#09602c] disabled:opacity-50"
               >
                 {salvandoEdicao ? "Salvando..." : "Salvar"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {/* Modal Editar Projeto (Master) */}
+      {editandoProjeto && isMaster && (
+        <div className="fixed inset-0 z-[999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+          <form onSubmit={handleSalvarEdicaoProjeto} className="bg-white dark:bg-gray-800 rounded-3xl p-6 w-full max-w-md shadow-2xl">
+            <h3 className="text-xl font-black text-gray-900 dark:text-white mb-1">Editar Projeto</h3>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
+              Atualiza {editandoProjeto.totalVeiculos} veículo(s) e {editandoProjeto.totalChecklists} checklist(s) vinculados a este projeto.
+            </p>
+            <div className="space-y-4">
+              <div>
+                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Nome do Projeto</label>
+                <input
+                  value={editNomeProjeto}
+                  onChange={e => setEditNomeProjeto(e.target.value)}
+                  required
+                  className="w-full px-4 py-3 bg-gray-100 dark:bg-gray-900 border-0 rounded-xl uppercase font-black text-gray-900 dark:text-white focus:ring-2 focus:ring-[#0b7336]"
+                />
+              </div>
+            </div>
+            <div className="mt-6 flex justify-end gap-3">
+              <button
+                type="button"
+                disabled={salvandoProjeto}
+                onClick={() => setEditandoProjeto(null)}
+                className="px-5 py-2.5 rounded-xl font-bold text-gray-600 bg-gray-100 hover:bg-gray-200 disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={salvandoProjeto}
+                className="px-5 py-2.5 rounded-xl font-bold text-white bg-[#0b7336] hover:bg-[#09602c] disabled:opacity-50"
+              >
+                {salvandoProjeto ? "Salvando..." : "Salvar"}
               </button>
             </div>
           </form>
