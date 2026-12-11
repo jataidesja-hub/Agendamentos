@@ -2,7 +2,7 @@
 import { useEffect, useState, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { PlusIcon, ClipboardDocumentCheckIcon, EyeIcon, TrashIcon, ArrowDownTrayIcon, PencilIcon, ChevronDownIcon, ChevronUpIcon, DocumentArrowUpIcon } from "@heroicons/react/24/outline";
+import { PlusIcon, ClipboardDocumentCheckIcon, EyeIcon, TrashIcon, ArrowDownTrayIcon, PencilIcon, ChevronDownIcon, ChevronUpIcon, DocumentArrowUpIcon, TruckIcon } from "@heroicons/react/24/outline";
 import toast from "react-hot-toast";
 import { gerarChecklistPdf } from "@/lib/checklistPdf";
 import * as XLSX from "xlsx";
@@ -18,17 +18,37 @@ interface Checklist {
   created_at: string;
 }
 
+interface VeiculoPermitido {
+  id: string;
+  placa: string;
+  projeto: string;
+  status: string;
+  created_at?: string;
+}
+
+const normalizeProjeto = (s?: string | null) =>
+  (s || "").trim().toUpperCase().replace(/\s+/g, " ");
+
 export default function ChecklistPage() {
   const router = useRouter();
+  const [activeTab, setActiveTab] = useState<"checklists" | "veiculos">("checklists");
   const [lista, setLista] = useState<Checklist[]>([]);
   const [loading, setLoading] = useState(true);
+  const [veiculosPermitidos, setVeiculosPermitidos] = useState<VeiculoPermitido[]>([]);
+  const [loadingVeiculos, setLoadingVeiculos] = useState(true);
   const [search, setSearch] = useState("");
   const [gerandoPdfId, setGerandoPdfId] = useState<string | null>(null);
   const [isMaster, setIsMaster] = useState(false);
+  const [projetosPermitidos, setProjetosPermitidos] = useState<string[] | null>(null);
+  const [perfilLoaded, setPerfilLoaded] = useState(false);
   const [expandedVeiculos, setExpandedVeiculos] = useState<Set<string>>(new Set());
   const [baixandoTodos, setBaixandoTodos] = useState(false);
   const [progressoTodos, setProgressoTodos] = useState<{ atual: number; total: number } | null>(null);
   const [showAddPermitido, setShowAddPermitido] = useState(false);
+  const [editandoVeiculo, setEditandoVeiculo] = useState<VeiculoPermitido | null>(null);
+  const [editPlaca, setEditPlaca] = useState("");
+  const [editProjeto, setEditProjeto] = useState("");
+  const [salvandoEdicao, setSalvandoEdicao] = useState(false);
 
   const handleImportarPermitidos = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -58,6 +78,7 @@ export default function ChecklistPage() {
           }
         }
         toast.success(`${count} veículos permitidos importados/atualizados com sucesso!`);
+        loadVeiculos();
       } catch (err: any) {
         toast.error("Erro ao importar: " + err.message);
       }
@@ -70,7 +91,7 @@ export default function ChecklistPage() {
     e.preventDefault();
     const fd = new FormData(e.currentTarget);
     const placa = (fd.get("placa") as string).trim().toUpperCase();
-    const projeto = (fd.get("projeto") as string).trim().toUpperCase();
+    const projeto = normalizeProjeto(fd.get("projeto") as string);
     
     if (!placa || !projeto) return toast.error("Preencha placa e projeto");
     
@@ -85,6 +106,78 @@ export default function ChecklistPage() {
     } else {
       toast.success("Veículo/Projeto adicionado!");
       setShowAddPermitido(false);
+      loadVeiculos();
+    }
+  };
+
+  const abrirEdicaoVeiculo = (veiculo: VeiculoPermitido) => {
+    setEditandoVeiculo(veiculo);
+    setEditPlaca(veiculo.placa || "");
+    setEditProjeto(veiculo.projeto || "");
+  };
+
+  const handleSalvarEdicaoVeiculo = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!editandoVeiculo || salvandoEdicao) return;
+
+    const novaPlaca = editPlaca.trim().toUpperCase();
+    const novoProjeto = normalizeProjeto(editProjeto);
+    const placaAntiga = (editandoVeiculo.placa || "").trim().toUpperCase();
+    const projetoAntigo = normalizeProjeto(editandoVeiculo.projeto);
+
+    if (!novaPlaca || !novoProjeto) {
+      toast.error("Preencha placa e projeto");
+      return;
+    }
+
+    if (novaPlaca === placaAntiga && novoProjeto === projetoAntigo) {
+      setEditandoVeiculo(null);
+      return;
+    }
+
+    setSalvandoEdicao(true);
+    try {
+      const { error: errVeic } = await supabase
+        .from("veiculos_checklist_permitidos")
+        .update({ placa: novaPlaca, projeto: novoProjeto })
+        .eq("id", editandoVeiculo.id);
+
+      if (errVeic) {
+        if (errVeic.code === "23505") {
+          toast.error("Já existe um veículo cadastrado com esta placa.");
+        } else {
+          toast.error("Erro ao atualizar veículo: " + errVeic.message);
+        }
+        return;
+      }
+
+      const matchingIds = lista
+        .filter(c => (c.placa || "").trim().toUpperCase() === placaAntiga)
+        .map(c => c.id);
+
+      let checklistErrMsg: string | null = null;
+      if (matchingIds.length > 0) {
+        const { error: errById } = await supabase
+          .from("informe_checklist")
+          .update({ placa: novaPlaca, projeto: novoProjeto })
+          .in("id", matchingIds);
+        if (errById) checklistErrMsg = errById.message;
+      }
+      const { error: errByPlaca } = await supabase
+        .from("informe_checklist")
+        .update({ placa: novaPlaca, projeto: novoProjeto })
+        .ilike("placa", placaAntiga);
+      if (errByPlaca && !checklistErrMsg) checklistErrMsg = errByPlaca.message;
+
+      if (checklistErrMsg) {
+        toast.error("Veículo atualizado, mas erro ao atualizar checklists: " + checklistErrMsg);
+      } else {
+        toast.success("Veículo e checklists atualizados!");
+      }
+      setEditandoVeiculo(null);
+      await Promise.all([loadVeiculos(), load()]);
+    } finally {
+      setSalvandoEdicao(false);
     }
   };
 
@@ -127,17 +220,38 @@ export default function ChecklistPage() {
   useEffect(() => {
     fetchPerfil();
     load();
+    loadVeiculos();
   }, []);
 
   const fetchPerfil = async () => {
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session) return;
-    const { data } = await supabase
-      .from('perfis_acesso')
-      .select('master')
-      .eq('email', session.user.email)
-      .single();
-    if (data?.master) setIsMaster(true);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) return;
+      const { data } = await supabase
+        .from('perfis_acesso')
+        .select('master, projetos_acesso')
+        .eq('email', session.user.email)
+        .single();
+      if (data?.master) {
+        setIsMaster(true);
+        setProjetosPermitidos(null);
+      } else if (data) {
+        setProjetosPermitidos(data.projetos_acesso || []);
+      }
+    } finally {
+      setPerfilLoaded(true);
+    }
+  };
+
+  const loadVeiculos = async () => {
+    setLoadingVeiculos(true);
+    const { data, error } = await supabase
+      .from("veiculos_checklist_permitidos")
+      .select("id, placa, projeto, status, created_at")
+      .order("projeto", { ascending: true })
+      .order("placa", { ascending: true });
+    if (!error) setVeiculosPermitidos(data || []);
+    setLoadingVeiculos(false);
   };
 
   const load = async () => {
@@ -183,6 +297,59 @@ export default function ChecklistPage() {
     return projects;
   }, [filtrado]);
 
+  const meusVeiculos = useMemo(() => {
+    if (!perfilLoaded) return [];
+    return veiculosPermitidos.filter(v => {
+      if (isMaster || projetosPermitidos === null) return true;
+      const proj = normalizeProjeto(v.projeto);
+      return projetosPermitidos.some(p => normalizeProjeto(p) === proj);
+    });
+  }, [veiculosPermitidos, isMaster, projetosPermitidos, perfilLoaded]);
+
+  const veiculosFiltrados = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return meusVeiculos;
+    return meusVeiculos.filter(v =>
+      (v.placa || "").toLowerCase().includes(q) ||
+      (v.projeto || "").toLowerCase().includes(q)
+    );
+  }, [meusVeiculos, search]);
+
+  const groupedVeiculos = useMemo(() => {
+    const groups: Record<string, VeiculoPermitido[]> = {};
+    veiculosFiltrados.forEach(v => {
+      const p = normalizeProjeto(v.projeto) || "SEM PROJETO DEFINIDO";
+      if (!groups[p]) groups[p] = [];
+      groups[p].push(v);
+    });
+    for (const p in groups) {
+      groups[p].sort((a, b) => (a.placa || "").localeCompare(b.placa || ""));
+    }
+    return groups;
+  }, [veiculosFiltrados]);
+
+  const checklistsPorPlaca = useMemo(() => {
+    const counts: Record<string, number> = {};
+    lista.forEach(c => {
+      const placa = (c.placa || "").trim().toUpperCase();
+      if (placa) counts[placa] = (counts[placa] || 0) + 1;
+    });
+    return counts;
+  }, [lista]);
+
+  const projetosDisponiveis = useMemo(() => {
+    const set = new Set<string>();
+    veiculosPermitidos.forEach(v => {
+      const p = normalizeProjeto(v.projeto);
+      if (p) set.add(p);
+    });
+    (projetosPermitidos || []).forEach(p => {
+      const np = normalizeProjeto(p);
+      if (np) set.add(np);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [veiculosPermitidos, projetosPermitidos]);
+
   const toggleVeiculo = (projeto: string, placa: string) => {
     const key = `${projeto}_${placa}`;
     setExpandedVeiculos(prev => {
@@ -205,7 +372,7 @@ export default function ChecklistPage() {
             {lista.length} checklist{lista.length !== 1 ? "s" : ""} registrado{lista.length !== 1 ? "s" : ""}
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <button
             onClick={handleDownloadTodos}
             disabled={baixandoTodos}
@@ -247,103 +414,206 @@ export default function ChecklistPage() {
         </div>
       </div>
 
+      {/* Tabs */}
+      <div className="flex items-center gap-2 bg-white/70 dark:bg-gray-800/70 backdrop-blur border border-gray-200 dark:border-gray-700 p-1.5 rounded-2xl w-fit">
+        <button
+          onClick={() => setActiveTab("checklists")}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold transition-all ${
+            activeTab === "checklists"
+              ? "bg-[#0b7336] text-white shadow-sm"
+              : "text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700/50"
+          }`}
+        >
+          <ClipboardDocumentCheckIcon className="w-4 h-4" />
+          Checklists
+          <span className={`text-xs px-2 py-0.5 rounded-lg ${activeTab === "checklists" ? "bg-white/20 text-white" : "bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-300"}`}>
+            {lista.length}
+          </span>
+        </button>
+        <button
+          onClick={() => setActiveTab("veiculos")}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold transition-all ${
+            activeTab === "veiculos"
+              ? "bg-[#0b7336] text-white shadow-sm"
+              : "text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700/50"
+          }`}
+        >
+          <TruckIcon className="w-4 h-4" />
+          Veículos Cadastrados
+          <span className={`text-xs px-2 py-0.5 rounded-lg ${activeTab === "veiculos" ? "bg-white/20 text-white" : "bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-300"}`}>
+            {meusVeiculos.length}
+          </span>
+        </button>
+      </div>
+
       {/* Search */}
       <input
         type="text"
-        placeholder="Buscar por placa, condutor ou projeto..."
+        placeholder={activeTab === "checklists" ? "Buscar por placa, condutor ou projeto..." : "Buscar veículo por placa ou projeto..."}
         value={search}
         onChange={e => setSearch(e.target.value)}
         className="w-full px-4 py-3 bg-white/70 dark:bg-gray-800/70 backdrop-blur border border-gray-200 dark:border-gray-700 rounded-2xl text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#0b7336]"
       />
 
-      {/* List */}
-      {loading ? (
+      {/* Content */}
+      {activeTab === "checklists" ? (
+        loading ? (
+          <div className="flex justify-center py-16">
+            <div className="w-8 h-8 border-2 border-[#0b7336] border-t-transparent rounded-full animate-spin" />
+          </div>
+        ) : filtrado.length === 0 ? (
+          <div className="flex flex-col items-center justify-center py-20 gap-4">
+            <ClipboardDocumentCheckIcon className="w-16 h-16 text-gray-300 dark:text-gray-600" />
+            <p className="text-gray-400 dark:text-gray-500 font-medium">Nenhum checklist encontrado</p>
+            <button
+              onClick={() => router.push("/dashboard/checklist/novo")}
+              className="px-5 py-2 bg-[#0b7336] text-white font-bold rounded-xl text-sm"
+            >
+              Criar primeiro checklist
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-8">
+            {Object.entries(groupedChecklists).sort(([a], [b]) => a.localeCompare(b)).map(([projeto, veiculosObj]) => (
+              <div key={projeto} className="space-y-4">
+                <h2 className="text-xl font-black text-gray-800 dark:text-gray-200 uppercase tracking-widest border-b border-gray-200 dark:border-gray-800 pb-2 flex items-center gap-2">
+                  {projeto} <span className="text-sm px-2 py-0.5 bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400 rounded-lg">{Object.keys(veiculosObj).length} veículos</span>
+                </h2>
+                <div className="space-y-3">
+                  {Object.entries(veiculosObj).sort(([a], [b]) => a.localeCompare(b)).map(([placa, items]) => {
+                    const key = `${projeto}_${placa}`;
+                    const isExpanded = expandedVeiculos.has(key);
+                    const maisRecente = items[0];
+
+                    return (
+                      <div key={key} className="bg-white/70 dark:bg-gray-800/70 backdrop-blur border border-gray-200/50 dark:border-gray-700/50 rounded-2xl shadow-sm hover:shadow-md transition-all overflow-hidden">
+                        <div 
+                          onClick={() => toggleVeiculo(projeto, placa)}
+                          className="flex items-center justify-between p-4 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700/30 transition-colors"
+                        >
+                          <div className="flex items-center gap-4">
+                            <div className="w-10 h-10 bg-[#0b7336]/10 dark:bg-[#0b7336]/20 rounded-xl flex items-center justify-center">
+                              <ClipboardDocumentCheckIcon className="w-5 h-5 text-[#0b7336] dark:text-[#298d4a]" />
+                            </div>
+                            <div>
+                              <p className="font-black text-gray-900 dark:text-white text-lg tracking-wide leading-none">{placa}</p>
+                              <div className="flex items-center gap-2 mt-1">
+                                <span className="text-xs text-gray-500 font-bold">{items.length} checklist{items.length !== 1 ? "s" : ""}</span>
+                                <span className="text-xs text-gray-300 dark:text-gray-600">•</span>
+                                <span className="text-xs text-gray-400">Último: {maisRecente.data_inspecao ? new Date(maisRecente.data_inspecao + "T12:00:00").toLocaleDateString("pt-BR") : "—"}</span>
+                              </div>
+                            </div>
+                          </div>
+                          <button className="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors">
+                            {isExpanded ? <ChevronUpIcon className="w-5 h-5" /> : <ChevronDownIcon className="w-5 h-5" />}
+                          </button>
+                        </div>
+
+                        {isExpanded && (
+                          <div className="border-t border-gray-100 dark:border-gray-700/50 bg-gray-50/50 dark:bg-gray-900/20 p-4 pt-2">
+                            <div className="space-y-2 mt-2">
+                              {items.map(item => (
+                                <div key={item.id} className="flex items-center justify-between bg-white dark:bg-gray-800 border border-gray-100 dark:border-gray-700 p-3 rounded-xl shadow-sm">
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-2 mb-1">
+                                      <span className="text-xs font-bold text-gray-700 dark:text-gray-300">{item.data_inspecao ? new Date(item.data_inspecao + "T12:00:00").toLocaleDateString("pt-BR") : "—"}</span>
+                                      <span className="text-[10px] text-gray-400 uppercase">KM: {item.km_inspecao || "—"}</span>
+                                    </div>
+                                    <p className="text-xs text-gray-500 truncate">{item.condutor || "Sem condutor"} {item.local_inspecao ? `• ${item.local_inspecao}` : ""}</p>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button onClick={() => router.push(`/dashboard/checklist/${item.id}`)} className="p-1.5 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 hover:bg-blue-100 transition-colors" title="Visualizar">
+                                      <EyeIcon className="w-4 h-4" />
+                                    </button>
+                                    <button onClick={() => handleDownloadPdf(item.id)} disabled={gerandoPdfId === item.id} className="p-1.5 rounded-lg bg-green-50 dark:bg-green-900/30 text-[#0b7336] dark:text-green-400 hover:bg-green-100 transition-colors disabled:opacity-50" title="Baixar PDF">
+                                      {gerandoPdfId === item.id ? <div className="w-4 h-4 border-2 border-[#0b7336] border-t-transparent rounded-full animate-spin" /> : <ArrowDownTrayIcon className="w-4 h-4" />}
+                                    </button>
+                                    {isMaster && (
+                                      <>
+                                        <button onClick={() => router.push(`/dashboard/checklist/novo?id=${item.id}`)} className="p-1.5 rounded-lg bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 hover:bg-amber-100 transition-colors" title="Editar">
+                                          <PencilIcon className="w-4 h-4" />
+                                        </button>
+                                        <button onClick={() => handleDelete(item.id)} className="p-1.5 rounded-lg bg-red-50 dark:bg-red-900/30 text-red-500 dark:text-red-400 hover:bg-red-100 transition-colors" title="Excluir">
+                                          <TrashIcon className="w-4 h-4" />
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        )
+      ) : loadingVeiculos || !perfilLoaded ? (
         <div className="flex justify-center py-16">
           <div className="w-8 h-8 border-2 border-[#0b7336] border-t-transparent rounded-full animate-spin" />
         </div>
-      ) : filtrado.length === 0 ? (
+      ) : veiculosFiltrados.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-20 gap-4">
-          <ClipboardDocumentCheckIcon className="w-16 h-16 text-gray-300 dark:text-gray-600" />
-          <p className="text-gray-400 dark:text-gray-500 font-medium">Nenhum checklist encontrado</p>
+          <TruckIcon className="w-16 h-16 text-gray-300 dark:text-gray-600" />
+          <p className="text-gray-400 dark:text-gray-500 font-medium">Nenhum veículo cadastrado encontrado</p>
           <button
-            onClick={() => router.push("/dashboard/checklist/novo")}
+            onClick={() => setShowAddPermitido(true)}
             className="px-5 py-2 bg-[#0b7336] text-white font-bold rounded-xl text-sm"
           >
-            Criar primeiro checklist
+            Vincular veículo/projeto
           </button>
         </div>
       ) : (
         <div className="space-y-8">
-          {Object.entries(groupedChecklists).sort(([a], [b]) => a.localeCompare(b)).map(([projeto, veiculosObj]) => (
+          {Object.entries(groupedVeiculos).sort(([a], [b]) => a.localeCompare(b)).map(([projeto, veiculos]) => (
             <div key={projeto} className="space-y-4">
               <h2 className="text-xl font-black text-gray-800 dark:text-gray-200 uppercase tracking-widest border-b border-gray-200 dark:border-gray-800 pb-2 flex items-center gap-2">
-                {projeto} <span className="text-sm px-2 py-0.5 bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400 rounded-lg">{Object.keys(veiculosObj).length} veículos</span>
+                {projeto}
+                <span className="text-sm px-2 py-0.5 bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400 rounded-lg">
+                  {veiculos.length} veículo{veiculos.length !== 1 ? "s" : ""}
+                </span>
               </h2>
-              <div className="space-y-3">
-                {Object.entries(veiculosObj).sort(([a], [b]) => a.localeCompare(b)).map(([placa, items]) => {
-                  const key = `${projeto}_${placa}`;
-                  const isExpanded = expandedVeiculos.has(key);
-                  const maisRecente = items[0];
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {veiculos.map(veiculo => {
+                  const placaNorm = (veiculo.placa || "").trim().toUpperCase();
+                  const totalChecklists = checklistsPorPlaca[placaNorm] || 0;
+                  const ativo = (veiculo.status || "").toUpperCase() === "ATIVO";
 
                   return (
-                    <div key={key} className="bg-white/70 dark:bg-gray-800/70 backdrop-blur border border-gray-200/50 dark:border-gray-700/50 rounded-2xl shadow-sm hover:shadow-md transition-all overflow-hidden">
-                      <div 
-                        onClick={() => toggleVeiculo(projeto, placa)}
-                        className="flex items-center justify-between p-4 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700/30 transition-colors"
-                      >
-                        <div className="flex items-center gap-4">
-                          <div className="w-10 h-10 bg-[#0b7336]/10 dark:bg-[#0b7336]/20 rounded-xl flex items-center justify-center">
-                            <ClipboardDocumentCheckIcon className="w-5 h-5 text-[#0b7336] dark:text-[#298d4a]" />
-                          </div>
-                          <div>
-                            <p className="font-black text-gray-900 dark:text-white text-lg tracking-wide leading-none">{placa}</p>
-                            <div className="flex items-center gap-2 mt-1">
-                              <span className="text-xs text-gray-500 font-bold">{items.length} checklist{items.length !== 1 ? "s" : ""}</span>
-                              <span className="text-xs text-gray-300 dark:text-gray-600">•</span>
-                              <span className="text-xs text-gray-400">Último: {maisRecente.data_inspecao ? new Date(maisRecente.data_inspecao + "T12:00:00").toLocaleDateString("pt-BR") : "—"}</span>
-                            </div>
+                    <div
+                      key={veiculo.id}
+                      className="flex items-center justify-between bg-white/70 dark:bg-gray-800/70 backdrop-blur border border-gray-200/50 dark:border-gray-700/50 rounded-2xl p-4 shadow-sm hover:shadow-md transition-all"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 bg-[#0b7336]/10 dark:bg-[#0b7336]/20 rounded-xl flex items-center justify-center shrink-0">
+                          <TruckIcon className="w-5 h-5 text-[#0b7336] dark:text-[#298d4a]" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="font-black text-gray-900 dark:text-white text-base tracking-wide truncate">
+                            {placaNorm}
+                          </p>
+                          <div className="flex items-center gap-2 mt-0.5">
+                            <span className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${ativo ? "bg-green-100 dark:bg-green-900/30 text-[#0b7336] dark:text-green-400" : "bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-400"}`}>
+                              {veiculo.status || "Ativo"}
+                            </span>
+                            <span className="text-xs text-gray-400">
+                              {totalChecklists} checklist{totalChecklists !== 1 ? "s" : ""}
+                            </span>
                           </div>
                         </div>
-                        <button className="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors">
-                          {isExpanded ? <ChevronUpIcon className="w-5 h-5" /> : <ChevronDownIcon className="w-5 h-5" />}
-                        </button>
                       </div>
-
-                      {isExpanded && (
-                        <div className="border-t border-gray-100 dark:border-gray-700/50 bg-gray-50/50 dark:bg-gray-900/20 p-4 pt-2">
-                          <div className="space-y-2 mt-2">
-                            {items.map(item => (
-                              <div key={item.id} className="flex items-center justify-between bg-white dark:bg-gray-800 border border-gray-100 dark:border-gray-700 p-3 rounded-xl shadow-sm">
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-2 mb-1">
-                                    <span className="text-xs font-bold text-gray-700 dark:text-gray-300">{item.data_inspecao ? new Date(item.data_inspecao + "T12:00:00").toLocaleDateString("pt-BR") : "—"}</span>
-                                    <span className="text-[10px] text-gray-400 uppercase">KM: {item.km_inspecao || "—"}</span>
-                                  </div>
-                                  <p className="text-xs text-gray-500 truncate">{item.condutor || "Sem condutor"} {item.local_inspecao ? `• ${item.local_inspecao}` : ""}</p>
-                                </div>
-                                <div className="flex items-center gap-1 shrink-0">
-                                  <button onClick={() => router.push(`/dashboard/checklist/${item.id}`)} className="p-1.5 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 hover:bg-blue-100 transition-colors" title="Visualizar">
-                                    <EyeIcon className="w-4 h-4" />
-                                  </button>
-                                  <button onClick={() => handleDownloadPdf(item.id)} disabled={gerandoPdfId === item.id} className="p-1.5 rounded-lg bg-green-50 dark:bg-green-900/30 text-[#0b7336] dark:text-green-400 hover:bg-green-100 transition-colors disabled:opacity-50" title="Baixar PDF">
-                                    {gerandoPdfId === item.id ? <div className="w-4 h-4 border-2 border-[#0b7336] border-t-transparent rounded-full animate-spin" /> : <ArrowDownTrayIcon className="w-4 h-4" />}
-                                  </button>
-                                  {isMaster && (
-                                    <>
-                                      <button onClick={() => router.push(`/dashboard/checklist/novo?id=${item.id}`)} className="p-1.5 rounded-lg bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 hover:bg-amber-100 transition-colors" title="Editar">
-                                        <PencilIcon className="w-4 h-4" />
-                                      </button>
-                                      <button onClick={() => handleDelete(item.id)} className="p-1.5 rounded-lg bg-red-50 dark:bg-red-900/30 text-red-500 dark:text-red-400 hover:bg-red-100 transition-colors" title="Excluir">
-                                        <TrashIcon className="w-4 h-4" />
-                                      </button>
-                                    </>
-                                  )}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
+                      <button
+                        onClick={() => abrirEdicaoVeiculo(veiculo)}
+                        className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 hover:bg-amber-100 dark:hover:bg-amber-900/50 font-bold text-xs transition-colors shrink-0"
+                        title="Alterar placa ou projeto"
+                      >
+                        <PencilIcon className="w-4 h-4" />
+                        Alterar
+                      </button>
                     </div>
                   );
                 })}
@@ -352,6 +622,12 @@ export default function ChecklistPage() {
           ))}
         </div>
       )}
+
+      <datalist id="projetos-disponiveis">
+        {projetosDisponiveis.map(p => (
+          <option key={p} value={p} />
+        ))}
+      </datalist>
 
       {/* Modal Add Permitido */}
       {showAddPermitido && (
@@ -365,12 +641,62 @@ export default function ChecklistPage() {
               </div>
               <div>
                 <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Projeto</label>
-                <input name="projeto" required className="w-full px-4 py-3 bg-gray-100 dark:bg-gray-900 border-0 rounded-xl uppercase font-black text-gray-900 dark:text-white focus:ring-2 focus:ring-[#0b7336]" />
+                <input name="projeto" list="projetos-disponiveis" required className="w-full px-4 py-3 bg-gray-100 dark:bg-gray-900 border-0 rounded-xl uppercase font-black text-gray-900 dark:text-white focus:ring-2 focus:ring-[#0b7336]" />
               </div>
             </div>
             <div className="mt-6 flex justify-end gap-3">
               <button type="button" onClick={() => setShowAddPermitido(false)} className="px-5 py-2.5 rounded-xl font-bold text-gray-600 bg-gray-100 hover:bg-gray-200">Cancelar</button>
               <button type="submit" className="px-5 py-2.5 rounded-xl font-bold text-white bg-[#0b7336] hover:bg-[#09602c]">Salvar</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Editar Veículo */}
+      {editandoVeiculo && (
+        <div className="fixed inset-0 z-[999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+          <form onSubmit={handleSalvarEdicaoVeiculo} className="bg-white dark:bg-gray-800 rounded-3xl p-6 w-full max-w-md shadow-2xl">
+            <h3 className="text-xl font-black text-gray-900 dark:text-white mb-1">Alterar Veículo</h3>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
+              A alteração também será aplicada aos checklists já registrados desta placa.
+            </p>
+            <div className="space-y-4">
+              <div>
+                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Placa</label>
+                <input
+                  value={editPlaca}
+                  onChange={e => setEditPlaca(e.target.value)}
+                  required
+                  className="w-full px-4 py-3 bg-gray-100 dark:bg-gray-900 border-0 rounded-xl uppercase font-black text-gray-900 dark:text-white focus:ring-2 focus:ring-[#0b7336]"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">Projeto</label>
+                <input
+                  value={editProjeto}
+                  onChange={e => setEditProjeto(e.target.value)}
+                  list="projetos-disponiveis"
+                  required
+                  className="w-full px-4 py-3 bg-gray-100 dark:bg-gray-900 border-0 rounded-xl uppercase font-black text-gray-900 dark:text-white focus:ring-2 focus:ring-[#0b7336]"
+                />
+              </div>
+            </div>
+            <div className="mt-6 flex justify-end gap-3">
+              <button
+                type="button"
+                disabled={salvandoEdicao}
+                onClick={() => setEditandoVeiculo(null)}
+                className="px-5 py-2.5 rounded-xl font-bold text-gray-600 bg-gray-100 hover:bg-gray-200 disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={salvandoEdicao}
+                className="px-5 py-2.5 rounded-xl font-bold text-white bg-[#0b7336] hover:bg-[#09602c] disabled:opacity-50"
+              >
+                {salvandoEdicao ? "Salvando..." : "Salvar"}
+              </button>
             </div>
           </form>
         </div>
